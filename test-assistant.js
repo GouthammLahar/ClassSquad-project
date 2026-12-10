@@ -7,11 +7,6 @@
 
 import {
   DAY_ORDER,
-  normaliseTime,
-  timeToMinutes,
-  minutesToTime,
-  formatTime12,
-  formatDuration,
   getClassesForDay,
   findFreeSlotsForDay,
   findCommonFreeSlotsAcrossStudents,
@@ -30,9 +25,7 @@ import {
 } from './api/assistant/_date.js';
 
 import {
-  matchDeterministicIntent,
-  matchFallbackIntent,
-  ALLOWED_INTENTS
+  matchFallbackIntent
 } from './api/assistant/_nlu.js';
 
 import { getHelpResponse } from './api/assistant/_kb.js';

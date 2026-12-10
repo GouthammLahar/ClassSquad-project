@@ -224,7 +224,7 @@ async function submitAssistantQuery(queryText) {
         try {
           const errJson = await res.json();
           errMsg = errJson.error || errMsg;
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
       appendMessageBubble('assistant', `⚠️ ${errMsg}`);
       return;

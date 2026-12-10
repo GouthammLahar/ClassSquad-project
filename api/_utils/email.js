@@ -295,7 +295,6 @@ export function baseEmailTemplate({ badgeText, badgeBg, badgeColor, headline, bo
 export function renderMeetingCard(meeting) {
   const dateFormatted = formatEmailDate(meeting.date);
   const timeFormatted = `${formatEmailTime12(meeting.startTime)} – ${formatEmailTime12(meeting.endTime)}`;
-  const duration = meeting.durationMins ? `${meeting.durationMins} minutes` : '60 minutes';
   const location = meeting.location || 'Location details in app';
   const organizer = meeting.organizerName || 'Squad Member';
   const squad = meeting.groupName ? meeting.groupName : null;

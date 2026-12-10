@@ -29,7 +29,7 @@ import {
 } from './_logic.js';
 import { getNowInTimezone, resolveTargetDay, getSafeTimezone } from './_date.js';
 import { matchDeterministicIntent, extractIntentWithGemini, matchFallbackIntent, generateHybridAdviceWithGemini } from './_nlu.js';
-import { consumeRateLimit, checkRateLimitPrecondition, getUserRemainingAllowance, USER_DAILY_LIMIT } from './_rate-limit.js';
+import { consumeRateLimit, checkRateLimitPrecondition, getUserRemainingAllowance } from './_rate-limit.js';
 import { getHelpResponse } from './_kb.js';
 
 export default async function handler(req, res) {
@@ -108,8 +108,8 @@ export default async function handler(req, res) {
   }
 
   // ── Step 1: NLU Intent Extraction ─────────────────────────────────────────
-  let intentData = null;
-  let executionTier = 'deterministic'; // 'deterministic' | 'ai' | 'fallback'
+  let intentData;
+  let executionTier;
 
   // Try Level 1: Deterministic Pattern Matcher
   const level1 = matchDeterministicIntent(cleanQuestion, nluContext);
@@ -184,7 +184,7 @@ export default async function handler(req, res) {
   }
 
   // ── Step 3: Execute Business Logic with Authorised Data ───────────────────
-  let answer = '';
+  let answer;
   let suggestedPrompts = [];
   let userSchedule = null;
 

@@ -26,7 +26,6 @@ const SEND_COOLDOWN_MS = 1500; // 1.5s client-side cooldown against spam/double-
 const MAX_MESSAGE_LENGTH = 500;
 
 // DOM Elements
-let chatContainerEl = null;
 let messagesContainerEl = null;
 let formEl = null;
 let inputEl = null;
@@ -45,7 +44,6 @@ export function initSquadChat({ getActiveGroupId, getActiveGroupMeta }) {
   _activeGroupIdGetter = getActiveGroupId;
   _activeGroupMetaGetter = getActiveGroupMeta;
 
-  chatContainerEl = document.getElementById('squad-chat-container');
   messagesContainerEl = document.getElementById('squad-chat-messages');
   formEl = document.getElementById('squad-chat-form');
   inputEl = document.getElementById('squad-chat-input');
@@ -120,7 +118,7 @@ async function handleFormSubmit(e) {
 
   if (!text) return;
   if (text.length > MAX_MESSAGE_LENGTH) {
-    alert(`Message exceeds ${MAX_MESSAGE_LENGTH} characters.`);
+    window.__unisyncToast?.(`Message exceeds ${MAX_MESSAGE_LENGTH} characters.`, 'danger');
     return;
   }
 
@@ -131,13 +129,13 @@ async function handleFormSubmit(e) {
 
   const groupId = typeof _activeGroupIdGetter === 'function' ? _activeGroupIdGetter() : null;
   if (!groupId) {
-    alert('Please select a squad first.');
+    window.__unisyncToast?.('Please select a squad first.', 'danger');
     return;
   }
 
   const user = auth.currentUser;
   if (!user) {
-    alert('You must be signed in to send messages.');
+    window.__unisyncToast?.('You must be signed in to send messages.', 'danger');
     return;
   }
 
@@ -167,9 +165,12 @@ async function handleFormSubmit(e) {
       userUid: user.uid
     });
     if (err?.code === 'permission-denied') {
-      alert('Unable to send: Squad Chat security rules are not active in Firebase Console.');
+      window.__unisyncToast?.('Unable to send: Squad Chat permissions are not active.', 'danger');
     } else {
-      alert('Failed to send message: ' + (err?.message || 'Permission denied'));
+      const msg = window.__unisyncFriendlyError
+        ? window.__unisyncFriendlyError(err, 'Unable to send message. Please try again.')
+        : 'Unable to send message. Please try again.';
+      window.__unisyncToast?.(msg, 'danger');
     }
   } finally {
     inputEl.disabled = false;
@@ -237,7 +238,7 @@ export async function openSquadChat(groupId) {
   renderLoadingState();
 
   // 1. Verify membership explicitly against squad members subcollection
-  let isVerifiedMember = false;
+  let isVerifiedMember;
   try {
     const profile = await getGroupProfile(groupId, currentUser.uid);
     isVerifiedMember = !!profile;

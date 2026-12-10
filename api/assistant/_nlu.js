@@ -301,7 +301,7 @@ Rules:
   } catch (err) {
     clearTimeout(timeoutId);
     if (err.message === 'GEMINI_QUOTA_EXCEEDED') throw err;
-    throw new Error(err.message || 'Gemini NLU execution failed');
+    throw new Error(err.message || 'Gemini NLU execution failed', { cause: err });
   }
 }
 

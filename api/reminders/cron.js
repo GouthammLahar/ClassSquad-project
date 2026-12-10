@@ -24,9 +24,6 @@ export default async function handler(req, res) {
     const FieldValue = (await import('firebase-admin/firestore')).FieldValue;
 
     const now = new Date();
-    // IST offset = UTC+5:30
-    const istOffset = 5.5 * 60 * 60 * 1000;
-    const nowIST = new Date(now.getTime() + istOffset);
 
     const reminderWindows = [15, 30, 60]; // minutes before meeting
 

@@ -174,7 +174,6 @@ function parseNewFormatEntry(text, timing) {
   const courseCode = fields.C || '';
   const room       = fields.R || '';
   const section    = fields.S || '';
-  const faculty    = fields.F || '';
 
   if (!courseCode) return null; // no course code → skip
 

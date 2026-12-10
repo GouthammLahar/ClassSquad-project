@@ -4,10 +4,10 @@
  */
 
 import {
-  createMeeting, getMeetingsForUser, respondToMeeting, cancelMeeting,
+  createMeeting, respondToMeeting, cancelMeeting,
   listenToUserMeetings, notifyMeetingParticipants, createNotification
 } from './meetings-db.js?v=10';
-import { findCommonFreeSlots, formatTime12, formatDuration, DAY_ORDER } from './schedule-utils.js?v=10';
+import { findCommonFreeSlots, formatTime12, formatDuration } from './schedule-utils.js?v=10';
 import { auth } from './db.js?v=10';
 
 /* ── State ── */
@@ -133,7 +133,14 @@ function _wireGmailConnectBtn() {
   if (btn) {
     btn.addEventListener('click', async () => {
       if (_gmailStatus.connected) {
-        const confirmDisconnect = confirm(`Disconnect your Gmail account (${_gmailStatus.email || 'connected'})?\n\nUniSync will no longer send meeting emails on your behalf.`);
+        const confirmDisconnect = window.__unisyncConfirm
+          ? await window.__unisyncConfirm({
+              title: 'Disconnect Gmail',
+              message: `Disconnect your Gmail account (${_gmailStatus.email || 'connected'})? UniSync will no longer send meeting emails on your behalf.`,
+              confirmText: 'Disconnect',
+              danger: true
+            })
+          : confirm(`Disconnect your Gmail account (${_gmailStatus.email || 'connected'})?\n\nUniSync will no longer send meeting emails on your behalf.`);
         if (!confirmDisconnect) return;
 
         btn.disabled = true;
@@ -329,6 +336,9 @@ function _renderMeetingList(containerId, meetings, type, currentUid) {
   container.querySelectorAll('[data-reject-meeting]').forEach(btn => {
     btn.addEventListener('click', () => _handleRespond(btn.dataset.rejectMeeting, 'rejected'));
   });
+  container.querySelectorAll('[data-edit-meeting]').forEach(btn => {
+    btn.addEventListener('click', () => _openEditMeetingModal(btn.dataset.editMeeting));
+  });
   container.querySelectorAll('[data-cancel-meeting]').forEach(btn => {
     btn.addEventListener('click', () => _handleCancel(btn.dataset.cancelMeeting));
   });
@@ -343,7 +353,7 @@ function _emptySub(type) {
   return map[type] || '';
 }
 
-function _buildMeetingCard(m, type, currentUid) {
+function _buildMeetingCard(m, type) {
   const statusClass = { pending: 'status-pending', confirmed: 'status-confirmed', cancelled: 'status-cancelled', completed: 'status-completed' }[m.status] || 'status-pending';
   const statusLabel = { pending: 'Awaiting responses', confirmed: '✅ Confirmed', cancelled: '❌ Cancelled', completed: 'Completed' }[m.status] || m.status;
 
@@ -375,9 +385,13 @@ function _buildMeetingCard(m, type, currentUid) {
       const icon = resp === 'accepted' ? '✅' : resp === 'rejected' ? '❌' : '⏳';
       return `<span class="participant-response-pill ${resp}">${icon} ${name}</span>`;
     }).join('');
+    const editBtnHtml = type !== 'past'
+      ? `<button type="button" class="btn-secondary btn-sm" data-edit-meeting="${m.id}">✏️ Edit</button>`
+      : '';
     actionsHtml = `
       <div class="participant-response-wrap">${responseRows}</div>
       <div class="meeting-card-actions">
+        ${editBtnHtml}
         <button class="btn-cancel-meeting" data-cancel-meeting="${m.id}">🗑 Cancel Meeting</button>
       </div>`;
   }
@@ -435,7 +449,7 @@ async function _handleRespond(meetingId, response) {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   try {
-    const { allAccepted, newStatus } = await respondToMeeting(meetingId, uid, response);
+    const { allAccepted } = await respondToMeeting(meetingId, uid, response);
     _showToast?.(response === 'accepted' ? '✅ Meeting accepted!' : '❌ Meeting declined.', response === 'accepted' ? 'success' : 'info');
 
     // Notify organizer
@@ -463,10 +477,182 @@ async function _handleRespond(meetingId, response) {
   }
 }
 
+/* ── Edit Meeting Modal (Stage 1: UI & Population Only) ── */
+let _lastFocusedBeforeEditModal = null;
+
+function _closeEditMeetingModal() {
+  const modal = document.getElementById('meeting-edit-modal');
+  if (modal) modal.classList.add('hidden');
+  if (_lastFocusedBeforeEditModal && typeof _lastFocusedBeforeEditModal.focus === 'function') {
+    _lastFocusedBeforeEditModal.focus();
+  }
+  _lastFocusedBeforeEditModal = null;
+}
+
+function _openEditMeetingModal(meetingId) {
+  const meeting = _allMeetings.find(m => m.id === meetingId);
+  if (!meeting) return;
+
+  const modal = document.getElementById('meeting-edit-modal');
+  if (!modal) return;
+
+  _lastFocusedBeforeEditModal = document.activeElement;
+  document.getElementById('edit-meeting-title').value = meeting.title || '';
+  document.getElementById('edit-meeting-description').value = meeting.description || '';
+  document.getElementById('edit-meeting-date').value = meeting.date || '';
+  document.getElementById('edit-meeting-start').value = meeting.startTime || '';
+  document.getElementById('edit-meeting-end').value = meeting.endTime || '';
+  document.getElementById('edit-meeting-location').value = meeting.location || '';
+  document.getElementById('edit-meeting-notes').value = meeting.notes || '';
+
+  const errEl = document.getElementById('edit-meeting-error');
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+  }
+
+  modal.dataset.editingMeetingId = meetingId;
+  modal.classList.remove('hidden');
+  document.getElementById('edit-meeting-title')?.focus();
+}
+
+function _timeToMins(t) {
+  const [h, m] = String(t || '').split(':').map(Number);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN;
+}
+
+async function _handleSaveEditMeeting() {
+  const modal = document.getElementById('meeting-edit-modal');
+  const saveBtn = document.getElementById('edit-meeting-save-btn');
+  const errEl = document.getElementById('edit-meeting-error');
+  const meetingId = modal?.dataset.editingMeetingId;
+  const meeting = _allMeetings.find(m => m.id === meetingId);
+  if (!meeting || !saveBtn || saveBtn.disabled) return;
+
+  const showEditError = (msg) => {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+  };
+
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+  }
+
+  const title = (document.getElementById('edit-meeting-title')?.value || '').trim();
+  const description = (document.getElementById('edit-meeting-description')?.value || '').trim();
+  const date = (document.getElementById('edit-meeting-date')?.value || '').trim();
+  const startTime = (document.getElementById('edit-meeting-start')?.value || '').trim();
+  const endTime = (document.getElementById('edit-meeting-end')?.value || '').trim();
+  const location = (document.getElementById('edit-meeting-location')?.value || '').trim();
+  const notes = (document.getElementById('edit-meeting-notes')?.value || '').trim();
+
+  if (!title) return showEditError('Meeting title is required.');
+  if (!date || Number.isNaN(Date.parse(date))) return showEditError('Please select a valid meeting date.');
+  const startMins = _timeToMins(startTime);
+  const endMins = _timeToMins(endTime);
+  if (Number.isNaN(startMins) || Number.isNaN(endMins)) return showEditError('Please provide valid start and end times.');
+  if (endMins <= startMins) return showEditError('End time must be later than start time.');
+
+  const updates = {};
+  if (title !== (meeting.title || '')) updates.title = title;
+  if (description !== (meeting.description || '')) updates.description = description;
+  if (date !== (meeting.date || '')) updates.date = date;
+  if (startTime !== (meeting.startTime || '')) updates.startTime = startTime;
+  if (endTime !== (meeting.endTime || '')) updates.endTime = endTime;
+  if (location !== (meeting.location || '')) updates.location = location;
+  if (notes !== (meeting.notes || '')) updates.notes = notes;
+
+  const scheduleChanged = Boolean(updates.date || updates.startTime || updates.endTime);
+  if (scheduleChanged) {
+    updates.durationMins = endMins - startMins;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    _closeEditMeetingModal();
+    _showToast?.('No changes were made.', 'info');
+    return;
+  }
+
+  const confirmMessage = scheduleChanged
+    ? 'Changing the meeting schedule will reset participant RSVP responses to pending. Participants will need to respond again. Do you want to continue?'
+    : 'Save these meeting updates and notify participants?';
+
+  const confirmed = window.__unisyncConfirm
+    ? await window.__unisyncConfirm({
+        title: scheduleChanged ? 'Reschedule Meeting' : 'Update Meeting',
+        message: confirmMessage,
+        confirmText: 'Save Changes',
+        danger: false
+      })
+    : confirm(confirmMessage);
+
+  if (!confirmed) return;
+
+  const origText = saveBtn.textContent;
+  saveBtn.disabled = true;
+  saveBtn.textContent = 'Saving…';
+
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) throw new Error('UNAUTHENTICATED');
+
+    const res = await fetch('/api/meetings/update', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({ meetingId, updates })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `HTTP_${res.status}`);
+    }
+
+    _closeEditMeetingModal();
+    if (data.unchanged) {
+      _showToast?.('No changes were made.', 'info');
+    } else {
+      _showToast?.(
+        scheduleChanged
+          ? 'Meeting rescheduled! Participants have been notified.'
+          : 'Meeting updated! Participants have been notified.',
+        'success'
+      );
+    }
+  } catch (err) {
+    console.error('[Meetings] Update failed:', err);
+    const msg = window.__unisyncFriendlyError
+      ? window.__unisyncFriendlyError(err, 'Unable to update meeting. Please try again.')
+      : 'Unable to update meeting. Please try again.';
+    showEditError(msg);
+    _showToast?.(msg, 'error');
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = origText;
+  }
+}
+
+document.getElementById('edit-meeting-modal-close')?.addEventListener('click', _closeEditMeetingModal);
+document.getElementById('edit-meeting-cancel-btn')?.addEventListener('click', _closeEditMeetingModal);
+document.getElementById('edit-meeting-save-btn')?.addEventListener('click', _handleSaveEditMeeting);
+
 /* ── Cancel Meeting ── */
 
 async function _handleCancel(meetingId) {
-  if (!confirm('Are you sure you want to cancel this meeting? All participants will be notified.')) return;
+  const confirmed = window.__unisyncConfirm
+    ? await window.__unisyncConfirm({
+        title: 'Cancel Meeting',
+        message: 'Are you sure you want to cancel this meeting? All participants will be notified.',
+        confirmText: 'Cancel Meeting',
+        danger: true
+      })
+    : confirm('Are you sure you want to cancel this meeting? All participants will be notified.');
+  if (!confirmed) return;
   const uid = auth.currentUser?.uid;
   try {
     await cancelMeeting(meetingId, uid);

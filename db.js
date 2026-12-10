@@ -107,7 +107,7 @@ export async function checkCodeAvailability(normalisedCode) {
         return data.available;
       }
     }
-  } catch (e) {
+  } catch {
     // Backend API unavailable or offline; fall through to client-side Firestore check
   }
 
@@ -217,7 +217,7 @@ export async function createGroup(groupName, customCode = '') {
     } catch (err) {
       if (err.message === 'CODE_ALREADY_EXISTS' || err.code === 'permission-denied') {
         if (isCustom) {
-          throw new Error('This joining code is already in use. Please choose another.');
+          throw new Error('This joining code is already in use. Please choose another.', { cause: err });
         }
         // If auto-generated, continue loop to pick another candidate
         continue;
@@ -352,7 +352,7 @@ export async function regenerateGroupCode(groupId) {
     await batch.commit();
   } catch (err) {
     if (err.code === 'permission-denied' || (err.message && err.message.includes('permission'))) {
-      throw new Error('Code collision during regeneration — please try again.');
+      throw new Error('Code collision during regeneration — please try again.', { cause: err });
     }
     throw err;
   }

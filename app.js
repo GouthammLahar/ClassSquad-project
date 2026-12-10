@@ -2,7 +2,7 @@ import { inject, pageview } from '@vercel/analytics';
 import { 
   auth, loginWithGoogle, logoutUser, onAuthChange,
   createGroup, joinGroup, leaveGroup, getUserGroups,
-  regenerateGroupCode, deleteGroup, kickMember,
+  deleteGroup, kickMember,
   getGroupProfile, updateGroupProfile, saveGroupSchedule, deleteGroupSchedule,
   getFriendSchedule, getAllGroupStudents, searchGroupFriends, getGroupSquadStatus, getGroupMemberCount,
   checkCodeAvailability
@@ -11,12 +11,10 @@ import { parseLpuExcel } from './timetable-parser.js?v=10';
 import {
   normaliseTime,
   timeToMinutes,
-  minutesToTime,
   formatTime12,
   formatDuration,
   findCommonFreeSlots,
-  checkStudentBusy,
-  DAY_ORDER
+  checkStudentBusy
 } from './schedule-utils.js?v=10';
 import { initMeetingsModule, enterMeetingsView, cleanupMeetingsModule } from './meetings.js?v=10';
 import { initNotificationBell, cleanupNotificationBell } from './notifications.js?v=10';
@@ -59,7 +57,6 @@ document.addEventListener('DOMContentLoaded', () => {
   let activeGroupMeta     = null;
   let currentUserProfile  = null;
   let allMyGroups         = [];
-  let userIsAdmin         = false;
   let currentUserSchedule = null;
   let activeFriendData    = null; // For 1-on-1 compare
   let allStudentsCache    = null; // Group students cache
@@ -180,7 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') {
         console.error('Login failed:', e);
-        alert('Login failed: ' + e.message);
+        showToast(friendlyFirebaseError(e, 'Sign-in failed. Please try again.'), 'danger');
       }
     } finally {
       if (!auth.currentUser && btnElement) {
@@ -259,7 +256,7 @@ document.addEventListener('DOMContentLoaded', () => {
         await reloadAllUserGroups();
       } catch(e) {
         console.error('Error loading app after login:', e);
-        alert('Error loading app: ' + e.message);
+        showToast(friendlyFirebaseError(e, 'Unable to load your workspace. Please refresh and try again.'), 'danger');
       }
     } else {
       publicNavLinks.classList.remove('hidden');
@@ -297,7 +294,7 @@ document.addEventListener('DOMContentLoaded', () => {
       allMyGroups = await getUserGroups();
     } catch(e) {
       console.error('getUserGroups failed:', e);
-      alert('Failed to load squads: ' + e.message);
+      showToast(friendlyFirebaseError(e, 'Unable to load your squads. Please try again.'), 'danger');
       return;
     }
 
@@ -345,11 +342,10 @@ document.addEventListener('DOMContentLoaded', () => {
   async function applyGroupContext(groupId) {
     activeGroupId = groupId;
     activeGroupMeta = allMyGroups.find(g => g.id === groupId);
-    userIsAdmin = activeGroupMeta && activeGroupMeta.adminUid === auth.currentUser.uid;
 
     try {
       currentUserProfile = await getGroupProfile(groupId);
-    } catch(e) {
+    } catch {
       console.warn('Squad seems to have been deleted!');
       await reloadAllUserGroups('This squad has been deleted by the admin.');
       return;
@@ -417,10 +413,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Load squad count
+    if (metricSquadCount) {
+      metricSquadCount.innerText = '…';
+      metricSquadCount.removeAttribute('title');
+    }
     try {
       const memberCount = await getGroupMemberCount(activeGroupId);
-      if (metricSquadCount) metricSquadCount.innerText = memberCount;
-    } catch(e) {}
+      if (metricSquadCount) metricSquadCount.innerText = memberCount ?? 0;
+    } catch (err) {
+      console.warn('[Dashboard] Failed to load squad count:', err?.message || err);
+      if (metricSquadCount) {
+        metricSquadCount.innerText = 'Unavailable';
+        metricSquadCount.title = 'Unable to load squad count right now.';
+      }
+    }
 
     // Evaluate user's live presence
     if (currentUserSchedule) {
@@ -515,8 +521,17 @@ document.addEventListener('DOMContentLoaded', () => {
           dashSquadPresence.appendChild(card);
         });
       }
-      if (metricFreeNow) metricFreeNow.innerText = freeCount;
-    } catch(e) {}
+      if (metricFreeNow) {
+        metricFreeNow.innerText = freeCount;
+        metricFreeNow.removeAttribute('title');
+      }
+    } catch (err) {
+      console.warn('[Dashboard] Failed to load free-now count:', err?.message || err);
+      if (metricFreeNow) {
+        metricFreeNow.innerText = 'Unavailable';
+        metricFreeNow.title = 'Unable to load live availability right now.';
+      }
+    }
   }
 
 
@@ -635,7 +650,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!container) return;
     const pill = document.createElement('div');
     pill.className = `toast-pill ${type}`;
-    pill.innerHTML = `<span>${type === 'danger' ? '⚠️' : '✓'}</span><span>${message}</span>`;
+    pill.innerHTML = `<span>${type === 'danger' || type === 'error' ? '⚠️' : '✓'}</span><span>${message}</span>`;
     container.appendChild(pill);
     setTimeout(() => {
       pill.style.opacity = '0';
@@ -644,6 +659,109 @@ document.addEventListener('DOMContentLoaded', () => {
       setTimeout(() => pill.remove(), 300);
     }, 2800);
   }
+
+  let _lastFocusedBeforeModal = null;
+  function showConfirmDialog({ title = 'Confirm Action', message = '', confirmText = 'Confirm', danger = false } = {}) {
+    return new Promise((resolve) => {
+      const modal = document.getElementById('confirm-modal');
+      const titleEl = document.getElementById('confirm-modal-title');
+      const msgEl = document.getElementById('confirm-modal-message');
+      const confirmBtn = document.getElementById('confirm-modal-confirm');
+      const cancelBtn = document.getElementById('confirm-modal-cancel');
+      const closeBtn = document.getElementById('confirm-modal-close');
+      if (!modal || !confirmBtn || !cancelBtn) {
+        resolve(window.confirm(message));
+        return;
+      }
+
+      _lastFocusedBeforeModal = document.activeElement;
+      if (titleEl) titleEl.textContent = title;
+      if (msgEl) msgEl.textContent = message;
+      confirmBtn.textContent = confirmText;
+      confirmBtn.className = danger ? 'btn-danger' : 'btn-primary';
+      modal.classList.remove('hidden');
+      cancelBtn.focus();
+
+      const cleanup = (result) => {
+        modal.classList.add('hidden');
+        confirmBtn.removeEventListener('click', onConfirm);
+        cancelBtn.removeEventListener('click', onCancel);
+        closeBtn?.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+        if (_lastFocusedBeforeModal && typeof _lastFocusedBeforeModal.focus === 'function') {
+          _lastFocusedBeforeModal.focus();
+        }
+        resolve(result);
+      };
+      const onConfirm = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+      const onBackdrop = (e) => { if (e.target === modal) cleanup(false); };
+      const focusable = [closeBtn, cancelBtn, confirmBtn].filter(Boolean);
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          cleanup(false);
+          return;
+        }
+        if (e.key === 'Tab' && focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+
+      confirmBtn.addEventListener('click', onConfirm);
+      cancelBtn.addEventListener('click', onCancel);
+      closeBtn?.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+    });
+  }
+
+  window.__unisyncToast = showToast;
+  window.__unisyncConfirm = showConfirmDialog;
+
+  function friendlyFirebaseError(err, fallback = 'Something went wrong. Please try again.') {
+    console.error('[UniSync Error]', err);
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (code.includes('permission-denied') || msg.includes('permission-denied')) {
+      return 'You do not have permission to perform this action.';
+    }
+    if (code.includes('unauthenticated') || code.includes('token-expired')) {
+      return 'Your session has expired. Please sign in again.';
+    }
+    if (code.includes('unavailable') || code.includes('network-request-failed') || msg.includes('network')) {
+      return 'Network connection issue. Please check your internet and try again.';
+    }
+    if (code.includes('not-found')) {
+      return 'The requested item could not be found. It may have been removed.';
+    }
+    if (code.includes('already-exists')) {
+      return 'This item already exists. Please try a different value.';
+    }
+    if (code.includes('popup-closed-by-user')) {
+      return 'Sign-in was cancelled. Please try again.';
+    }
+    return fallback;
+  }
+  window.__unisyncFriendlyError = friendlyFirebaseError;
+
+  // Global Escape-to-close for any open modal overlay
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const openModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'));
+    const topModal = openModals[openModals.length - 1];
+    if (topModal && topModal.id !== 'confirm-modal') {
+      topModal.classList.add('hidden');
+    }
+  });
 
   // Render Weekly Matrix
   function renderWeeklyMatrix(gridDOM, scheduleMap, options = {}) {
@@ -975,6 +1093,17 @@ document.addEventListener('DOMContentLoaded', () => {
       </td>
     `;
     tr.querySelector('.btn-remove-row').addEventListener('click', () => tr.remove());
+    ['.table-row-day', '.table-row-start', '.table-row-end', '.table-row-subj'].forEach((sel) => {
+      tr.querySelector(sel)?.addEventListener('input', () => {
+        tr.classList.remove('preview-row-invalid');
+        tr.querySelectorAll('.preview-input-invalid').forEach(el => el.classList.remove('preview-input-invalid'));
+        const errBox = document.getElementById('table-editor-error');
+        if (errBox && tableEditorTbody.querySelectorAll('.preview-row-invalid').length === 0) {
+          errBox.classList.add('hidden');
+          errBox.textContent = '';
+        }
+      });
+    });
     tableEditorTbody.appendChild(tr);
   }
 
@@ -987,23 +1116,45 @@ document.addEventListener('DOMContentLoaded', () => {
   if (tableEditorSaveBtn) {
     tableEditorSaveBtn.addEventListener('click', async () => {
       if (!activeGroupId) {
-        alert('Please select or join a campus squad first before saving your timetable.');
+        showToast('Please select or join a campus squad first before saving your timetable.', 'danger');
         return;
       }
       const rows = tableEditorTbody.querySelectorAll('tr');
       const newSchedule = {};
       let validClassCount = 0;
-      let hasErrors = false;
+      const rowErrors = [];
+
+      let errBox = document.getElementById('table-editor-error');
+      if (!errBox && tableEditorTbody.closest('.preview-table-wrapper')) {
+        errBox = document.createElement('div');
+        errBox.id = 'table-editor-error';
+        errBox.className = 'inline-validation-banner hidden';
+        errBox.setAttribute('role', 'alert');
+        tableEditorTbody.closest('.preview-table-wrapper').before(errBox);
+      }
+      if (errBox) {
+        errBox.classList.add('hidden');
+        errBox.textContent = '';
+      }
+      rows.forEach(r => {
+        r.classList.remove('preview-row-invalid');
+        r.querySelectorAll('.preview-input-invalid').forEach(el => el.classList.remove('preview-input-invalid'));
+      });
 
       for (let i = 0; i < rows.length; i++) {
         const tr = rows[i];
-        const rawDay = (tr.querySelector('.table-row-day')?.value || '').trim();
+        const dayEl = tr.querySelector('.table-row-day');
+        const startEl = tr.querySelector('.table-row-start');
+        const endEl = tr.querySelector('.table-row-end');
+        const subjEl = tr.querySelector('.table-row-subj');
+
+        const rawDay = (dayEl?.value || '').trim();
         const day   = canonicalDay(rawDay);
-        const rawStart = (tr.querySelector('.table-row-start')?.value || '').trim();
-        const rawEnd   = (tr.querySelector('.table-row-end')?.value || '').trim();
+        const rawStart = (startEl?.value || '').trim();
+        const rawEnd   = (endEl?.value || '').trim();
         const start = normaliseTime(rawStart);
         const end   = normaliseTime(rawEnd);
-        const subj  = (tr.querySelector('.table-row-subj')?.value || '').trim();
+        const subj  = (subjEl?.value || '').trim();
         const rawType = tr.querySelector('.table-row-type')?.value || 'L';
         const type  = rawType.toUpperCase().startsWith('P') ? 'P' : (rawType.toUpperCase().startsWith('T') ? 'T' : 'L');
         const room  = (tr.querySelector('.table-row-room')?.value || '').trim();
@@ -1013,27 +1164,33 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!subj && !room && !batch) continue;
 
         if (!day) {
-          alert(`Row ${i + 1}: Invalid weekday "${rawDay}". Must be Monday through Sunday.`);
-          hasErrors = true;
-          break;
+          tr.classList.add('preview-row-invalid');
+          dayEl?.classList.add('preview-input-invalid');
+          rowErrors.push(`Row ${i + 1}: Invalid weekday "${rawDay}" (must be Monday–Sunday).`);
+          continue;
         }
 
         if (!subj) {
-          alert(`Row ${i + 1} (${day}): Please enter a course code / subject name.`);
-          hasErrors = true;
-          break;
+          tr.classList.add('preview-row-invalid');
+          subjEl?.classList.add('preview-input-invalid');
+          rowErrors.push(`Row ${i + 1} (${day}): Enter a course code / subject name.`);
+          continue;
         }
 
         if (!start || !end) {
-          alert(`Row ${i + 1} (${subj} on ${day}): Please provide valid start and end times.`);
-          hasErrors = true;
-          break;
+          tr.classList.add('preview-row-invalid');
+          if (!start) startEl?.classList.add('preview-input-invalid');
+          if (!end) endEl?.classList.add('preview-input-invalid');
+          rowErrors.push(`Row ${i + 1} (${subj} on ${day}): Provide valid start and end times.`);
+          continue;
         }
 
         if (timeToMinutes(end) <= timeToMinutes(start)) {
-          alert(`Invalid time for ${subj} on ${day}: End Time (${end}) must be after Start Time (${start}).`);
-          hasErrors = true;
-          break;
+          tr.classList.add('preview-row-invalid');
+          startEl?.classList.add('preview-input-invalid');
+          endEl?.classList.add('preview-input-invalid');
+          rowErrors.push(`Row ${i + 1} (${subj} on ${day}): End Time (${end}) must be after Start Time (${start}).`);
+          continue;
         }
 
         if (!newSchedule[day]) newSchedule[day] = {};
@@ -1054,10 +1211,17 @@ document.addEventListener('DOMContentLoaded', () => {
         validClassCount++;
       }
 
-      if (hasErrors) return;
+      if (rowErrors.length > 0) {
+        if (errBox) {
+          errBox.innerHTML = `<strong>Please fix ${rowErrors.length} row${rowErrors.length > 1 ? 's' : ''}:</strong><br>${rowErrors.slice(0, 3).join('<br>')}${rowErrors.length > 3 ? `<br>…and ${rowErrors.length - 3} more.` : ''}`;
+          errBox.classList.remove('hidden');
+        }
+        tableEditorTbody.querySelector('.preview-row-invalid')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
 
       if (validClassCount === 0 || Object.keys(newSchedule).length === 0) {
-        alert('Please add at least one valid class before saving.');
+        showToast('Please add at least one valid class before saving.', 'danger');
         return;
       }
 
@@ -1071,7 +1235,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnToggleMatrix) btnToggleMatrix.click();
         await evaluateTimetableStatus();
       } catch(e) {
-        alert('Failed to save timetable: ' + e.message);
+        showToast(friendlyFirebaseError(e, 'Unable to save your timetable. Please try again.'), 'danger');
       } finally {
         tableEditorSaveBtn.disabled = false;
         tableEditorSaveBtn.innerText = '💾 Save All Changes';
@@ -1143,7 +1307,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const origSlot = document.getElementById('modal-edit-original-slot').value;
       if (!origDay || !origSlot) return;
 
-      if (!confirm(`Are you sure you want to delete this class on ${origDay} (${origSlot})?`)) return;
+      if (!(await showConfirmDialog({ title: 'Delete Class', message: `Are you sure you want to delete this class on ${origDay} (${origSlot})?`, confirmText: 'Delete', danger: true }))) return;
 
       const schedDoc = await getFriendSchedule(activeGroupId, auth.currentUser.uid);
       const schedule = (schedDoc && schedDoc.schedule) ? schedDoc.schedule : {};
@@ -1167,7 +1331,7 @@ document.addEventListener('DOMContentLoaded', () => {
     manualClassForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!activeGroupId) {
-        alert('Please select or join a campus squad first before adding a class.');
+        showToast('Please select or join a campus squad first before adding a class.', 'danger');
         return;
       }
 
@@ -1184,12 +1348,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const batch     = document.getElementById('modal-class-batch').value.trim();
 
       if (!day || !startTime || !endTime || !subject) {
-        alert('Please fill in Day, Start Time, End Time, and Course Name.');
+        showToast('Please fill in Day, Start Time, End Time, and Course Name.', 'danger');
         return;
       }
 
       if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
-        alert('End Time must be after Start Time!');
+        showToast('End Time must be after Start Time!', 'danger');
         return;
       }
 
@@ -1435,7 +1599,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function handleExcelFile(file) {
     if (!file.name.endsWith('.xlsx') && !file.name.endsWith('.xls')) {
-      alert('Please upload an Excel (.xlsx or .xls) file.');
+      showToast('Please upload an Excel (.xlsx or .xls) file.', 'danger');
       return;
     }
     fileDropArea.classList.add('hidden');
@@ -1467,7 +1631,7 @@ document.addEventListener('DOMContentLoaded', () => {
   saveTimetableBtn?.addEventListener('click', async () => {
     // 1. Verify squad context first
     if (!activeGroupId) {
-      alert('Please select or join a campus squad first before saving your timetable.');
+      showToast('Please select or join a campus squad first before saving your timetable.', 'danger');
       return;
     }
 
@@ -1478,7 +1642,7 @@ document.addEventListener('DOMContentLoaded', () => {
       : (workingParsedClasses || []);
 
     if (!candidateClasses || candidateClasses.length === 0) {
-      alert('Please add at least one valid class before saving.');
+      showToast('Please add at least one valid class before saving.', 'danger');
       return;
     }
 
@@ -1508,7 +1672,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // If user provided some details but left subject blank
       if (!subj) {
-        alert(`Row ${i + 1} (${day}): Please enter a course code / subject name.`);
+        showToast(`Row ${i + 1} (${day}): Please enter a course code / subject name.`, 'danger');
         hasErrors = true;
         break;
       }
@@ -1517,7 +1681,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const eTime = normaliseTime(rawEnd);
 
       if (!sTime || !eTime) {
-        alert(`Row ${i + 1} (${subj} on ${day}): Please enter valid start and end times (e.g. 08:30 - 09:20).`);
+        showToast(`Row ${i + 1} (${subj} on ${day}): Please enter valid start and end times (e.g. 08:30 - 09:20).`, 'danger');
         hasErrors = true;
         break;
       }
@@ -1526,7 +1690,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const endMins = timeToMinutes(eTime);
 
       if (endMins <= startMins) {
-        alert(`Invalid time for ${subj} on ${day}: End Time (${eTime}) must be after Start Time (${sTime}).`);
+        showToast(`Invalid time for ${subj} on ${day}: End Time (${eTime}) must be after Start Time (${sTime}).`, 'danger');
         hasErrors = true;
         break;
       }
@@ -1554,7 +1718,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (hasErrors) return;
 
     if (validClassCount === 0 || Object.keys(scheduleToSave).length === 0) {
-      alert('Please add at least one valid class before saving.');
+      showToast('Please add at least one valid class before saving.', 'danger');
       return;
     }
 
@@ -1582,7 +1746,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (timetableStatusText) timetableStatusText.innerText = 'Save failed: ' + err.message;
       saveTimetableBtn.disabled = false;
       saveTimetableBtn.innerText = '✓ Looks good, Save Timetable';
-      alert('Save failed: ' + err.message);
+      showToast(friendlyFirebaseError(err, 'Unable to save changes. Please try again.'), 'danger');
     }
   });
 
@@ -1850,11 +2014,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // 1-on-1 Free Time Compare Button
   compareFriendBtn?.addEventListener('click', () => {
     if (!currentUserSchedule) {
-      alert('You have not uploaded your timetable yet. Please upload your timetable in "My Timetable" first.');
+      showToast('You have not uploaded your timetable yet. Please upload your timetable in "My Timetable" first.', 'danger');
       return;
     }
     if (!activeFriendData || !activeFriendSchedule) {
-      alert(`${activeFriendData?.name || 'This friend'} has not uploaded a timetable yet.`);
+      showToast(`${activeFriendData?.name || 'This friend'} has not uploaded a timetable yet.`, 'danger');
       return;
     }
 
@@ -1994,7 +2158,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         cbl.appendChild(label);
       });
-    } catch (e) {
+    } catch {
       cbl.innerHTML = 'Error loading squad members.';
     }
   });
@@ -2126,7 +2290,7 @@ document.addEventListener('DOMContentLoaded', () => {
         `;
         r.appendChild(card);
       });
-    } catch (e) {
+    } catch {
       r.innerHTML = 'Error fetching live presence.';
     }
   }
@@ -2185,7 +2349,7 @@ document.addEventListener('DOMContentLoaded', () => {
           available ? '✓ This code is available!' : '✗ This code is already taken.',
           available ? 'available' : 'taken'
         );
-      } catch (err) {
+      } catch {
         if (createCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '') !== cleaned) return;
         styleCodeStatus('Unable to verify code availability. Check connection.', 'invalid');
       }
@@ -2272,7 +2436,7 @@ document.addEventListener('DOMContentLoaded', () => {
     grid.innerHTML = '';
     for (const group of allMyGroups) {
       let memberCount = '…';
-      try { memberCount = await getGroupMemberCount(group.id); } catch(e){}
+      try { memberCount = await getGroupMemberCount(group.id); } catch { /* ignore */ }
       const isAdmin = group.adminUid === auth.currentUser.uid;
 
       const card = document.createElement('div');
@@ -2324,7 +2488,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('.dashboard-delete-btn').forEach(b => {
       b.addEventListener('click', async (e) => {
-        if (confirm('DANGER! This deletes the entire squad for all members. Are you sure?')) {
+        if (await showConfirmDialog({ title: 'Delete Squad', message: 'This permanently deletes the entire squad for all members. Are you sure?', confirmText: 'Delete Squad', danger: true })) {
           e.target.innerText = 'Deleting…';
           e.target.disabled = true;
           await deleteGroup(e.target.getAttribute('data-id'));
@@ -2335,7 +2499,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.querySelectorAll('.dashboard-leave-btn').forEach(b => {
       b.addEventListener('click', async (e) => {
-        if (confirm('Leave this squad? You will lose access to its shared timetables.')) {
+        if (await showConfirmDialog({ title: 'Leave Squad', message: 'Leave this squad? You will lose access to its shared timetables.', confirmText: 'Leave Squad', danger: true })) {
           e.target.innerText = 'Leaving…';
           e.target.disabled = true;
           await leaveGroup(e.target.getAttribute('data-id'));
@@ -2376,7 +2540,7 @@ document.addEventListener('DOMContentLoaded', () => {
               const uid = kb.getAttribute('data-uid');
               const name = kb.getAttribute('data-name');
               const group_id = kb.getAttribute('data-group');
-              if (confirm(`Remove "${name}" from this squad?`)) {
+              if (await showConfirmDialog({ title: 'Remove Member', message: `Remove "${name}" from this squad?`, confirmText: 'Remove', danger: true })) {
                 await kickMember(group_id, uid);
                 await renderGroupsDashboard();
               }
@@ -2395,8 +2559,6 @@ document.addEventListener('DOMContentLoaded', () => {
   ========================================================= */
   const profileForm        = document.getElementById('profile-form');
   const displayNameInput   = document.getElementById('display-name');
-  const profileProgramInput= document.getElementById('profile-program');
-  const profileBatchInput  = document.getElementById('profile-batch');
 
   profileForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
